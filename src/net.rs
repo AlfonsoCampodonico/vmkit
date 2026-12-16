@@ -229,6 +229,12 @@ pub struct NetSpec {
     /// IPv6 cannot configure it itself; ignored on a host without IPv6.
     #[serde(default)]
     pub ipv6: bool,
+    /// Where `pasta` sends the DNS queries it answers at [`NAMESERVER`] (the guest's at
+    /// [`GATEWAY`]), port 53 on the host (`--dns-host`). `None`: the host's first `resolv.conf`
+    /// nameserver. A resolver of the caller's there can, for example, learn what the guest
+    /// looked up and widen the `allow` set at run time ([`allow_update`]).
+    #[serde(default)]
+    pub dns_host: Option<Ipv4Addr>,
 }
 
 /// A NIC on a tap that already exists in the caller's network namespace, for a caller that
@@ -569,9 +575,28 @@ pub fn pasta_args(spec: &NetSpec) -> Vec<String> {
     } else {
         args.push("--ipv4-only".into());
     }
+    if let Some(dns) = spec.dns_host {
+        args.extend(["--dns-host".to_string(), dns.to_string()]);
+    }
     args.extend(ports("--tcp-ports", Protocol::Tcp));
     args.extend(ports("--udp-ports", Protocol::Udp));
     args
+}
+
+/// An `nft -f -` script, run in a namespace set up for `spec`, that replaces its IPv4 allow
+/// set with the IPv4 entries of `spec.allow` plus `extra`, in one transaction. Under
+/// `Egress::Open` the set is unused and only emptied.
+pub fn allow_update(spec: &NetSpec, extra: &[Ipv4Addr]) -> String {
+    let mut items: Vec<String> = Vec::new();
+    if spec.egress != Egress::Open {
+        items.extend(spec.allow.iter().filter(|c| c.addr().is_ipv4()).map(Cidr::to_string));
+        items.extend(extra.iter().map(Ipv4Addr::to_string));
+    }
+    let mut script = String::from("flush set inet vmkit allow\n");
+    if !items.is_empty() {
+        script += &format!("add element inet vmkit allow {{ {} }}\n", items.join(", "));
+    }
+    script
 }
 
 /// The host's address on its default route (the source address of outbound traffic),
@@ -687,6 +712,49 @@ pub(crate) fn host_addresses(fib_trie: &str) -> Vec<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dns_host_is_passed_to_pasta() {
+        let none = pasta_args(&NetSpec::default());
+        assert!(!none.iter().any(|a| a == "--dns-host"), "{none:?}");
+        let spec = NetSpec {
+            dns_host: Some(Ipv4Addr::new(127, 53, 0, 7)),
+            ..Default::default()
+        };
+        let args = pasta_args(&spec);
+        let at = args.iter().position(|a| a == "--dns-host").expect("--dns-host");
+        assert_eq!(args[at + 1], "127.53.0.7");
+        // An older spec without the field still parses.
+        let old: NetSpec = serde_json::from_str(r#"{"egress":"DenyAll","allow":[],"forwards":[]}"#).unwrap();
+        assert_eq!(old.dns_host, None);
+    }
+
+    #[test]
+    fn an_allow_update_replaces_the_set_with_the_static_and_the_extra_addresses() {
+        let spec = NetSpec {
+            egress: Egress::DenyAll,
+            allow: vec!["10.9.0.0/16".parse().unwrap(), "fd00:250::1".parse().unwrap()],
+            ..Default::default()
+        };
+        let u = allow_update(&spec, &[Ipv4Addr::new(140, 82, 112, 3)]);
+        assert_eq!(
+            u,
+            "flush set inet vmkit allow\nadd element inet vmkit allow { 10.9.0.0/16, 140.82.112.3 }\n"
+        );
+        let bare = NetSpec {
+            egress: Egress::DenyAll,
+            ..Default::default()
+        };
+        assert_eq!(allow_update(&bare, &[]), "flush set inet vmkit allow\n");
+        let open = NetSpec {
+            egress: Egress::Open,
+            ..Default::default()
+        };
+        assert_eq!(
+            allow_update(&open, &[Ipv4Addr::new(1, 1, 1, 1)]),
+            "flush set inet vmkit allow\n"
+        );
+    }
 
     fn attach(tap: &str, mac: &str) -> TapAttach {
         TapAttach {
