@@ -454,10 +454,13 @@ pub fn egress_script(spec: &NetSpec, gate: EgressGate) -> String {
 /// reach them through host sockets).
 ///
 /// `forward` polices the guest in both address families. `input` takes nothing new from the
-/// guest but its neighbour solicitations for the gateway. `local_out` stops the namespace's
-/// own processes (the VMM) from opening any connection through pasta; their replies to
-/// forwarded connections are not new, and spliced forwards leave through loopback and the
-/// tap, not `egress0`.
+/// guest but its neighbour solicitations for the gateway. It takes nothing from pasta that
+/// conntrack calls invalid: NAT leaves such a packet addressed to the namespace itself, whose
+/// stack would answer with a reset, and pasta would then drop the guest's connection. pasta
+/// 0.0~git20240220 (Ubuntu 24.04's) sends one, a segment without flags, on a Linux 7.0 host.
+/// `local_out` stops the namespace's own processes (the VMM) from opening any connection
+/// through pasta; their replies to forwarded connections are not new, and spliced forwards
+/// leave through loopback and the tap, not `egress0`.
 #[doc(hidden)]
 pub fn ruleset(spec: &NetSpec, host: &[Cidr]) -> String {
     let Sets {
@@ -522,6 +525,7 @@ pub fn ruleset(spec: &NetSpec, host: &[Cidr]) -> String {
 {forward}  }}
   chain input {{
     type filter hook input priority filter; policy accept;
+    iifname \"{EGRESS}\" ct state invalid drop
     iifname \"{TAP}\" ct state established,related accept
 {nd}    iifname \"{TAP}\" drop
   }}
@@ -1048,6 +1052,7 @@ mod tests {
             [
                 "chain input {",
                 "type filter hook input priority filter; policy accept;",
+                "iifname \"egress0\" ct state invalid drop",
                 "iifname \"tap0\" ct state established,related accept",
                 "iifname \"tap0\" ip6 saddr fd76:6d6b:6974::2 ip6 hoplimit 255 icmpv6 type nd-neighbor-solicit accept",
                 "iifname \"tap0\" drop",
