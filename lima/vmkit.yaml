@@ -14,6 +14,15 @@ mounts:
   - location: "~"
     writable: false
 provision:
+  # Back VM memory with 2 MiB pages. Under nested virtualization a guest whose memory is
+  # scattered 4 KiB pages runs many times slower: a 4 GiB Firecracker guest took 5 to 33 s to
+  # boot, and 2 s or less with this. Firecracker does not ask for huge pages itself, so the
+  # default (madvise) does not cover it. Lima runs this at every start; it does not persist.
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -eux
+      echo always > /sys/kernel/mm/transparent_hugepage/enabled
   - mode: system
     script: |
       #!/bin/bash
