@@ -458,6 +458,12 @@ limactl shell vmkit -- "$PWD/scripts/install-vmms.sh"
 
 The `kvm` group added by the template applies to new sessions only; run `limactl stop vmkit && limactl start vmkit` once after provisioning (or prefix commands with `sg kvm -c`).
 
+The template sets transparent huge pages to `always`. Without them a guest's boot time grows with its memory under nested virtualization: on an Apple Silicon Mac a 4096 MiB Firecracker guest took 29 to 33 s to `VMKIT-GUEST-UP`, against 1.6 to 2.0 s with them. A VM made from an older template doesn't have the setting; until you recreate it, run this after each start:
+
+```bash
+limactl shell vmkit -- sudo sh -c 'echo always > /sys/kernel/mm/transparent_hugepage/enabled'
+```
+
 The template mounts the Mac home read-only, so inside Lima build to guest paths and point the test variables there:
 
 ```bash
