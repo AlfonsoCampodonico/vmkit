@@ -24,6 +24,9 @@ pub const GUEST6: Ipv6Addr = Ipv6Addr::new(0xfd76, 0x6d6b, 0x6974, 0, 0, 0, 0, 2
 pub const PREFIX6: u8 = 64;
 /// The guest's MAC address (one VM per namespace, so it never collides either).
 pub const GUEST_MAC: &str = "06:00:ac:1e:00:02";
+/// The tap's own MAC address, the guest's gateway. Fixed, so that a restored guest's neighbour
+/// entry for the gateway, made in another sandbox, is still right.
+pub const GATEWAY_MAC: &str = "06:00:ac:1e:00:01";
 /// `pasta`'s interface in the VM's namespace.
 pub(crate) const EGRESS: &str = "egress0";
 /// Where `pasta` answers DNS in the namespace; guest queries to the gateway are sent here.

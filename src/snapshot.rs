@@ -13,9 +13,10 @@ use crate::lazy::{LAZY_FILE, LazyIndex};
 use crate::sandbox::{self, Mount};
 use crate::spec::{Disk, RestoreDisk, RestoreSpec, SnapshotBundle, VmSpec, VsockSpec};
 
-/// The VMM's working directory for a snapshot, inside the sandbox (`<run_dir>/sock/snapshot`
-/// on the host): `/vm/sock` is the only directory it may write.
-pub(crate) const VMM_DIR: &str = "/vm/sock/snapshot";
+/// The VMM's working directory for a snapshot, inside the sandbox (`<scratch_dir>/vmm/snapshot`
+/// on the host). Not under `/vm/sock`: that is the run directory, often a tmpfs, whose pages
+/// would count against the VM's memory limit while the VMM writes all of guest memory.
+pub(crate) const VMM_DIR: &str = "/vm/snap/snapshot";
 
 /// A directory's identity, from `lstat` (so a symlink is never one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +52,8 @@ pub(crate) struct Shape {
     pub attached: bool,
     /// The host files behind the VM's disks, in order.
     pub disks: Vec<Disk>,
-    pub run_dir: PathBuf,
+    /// The host side of `/vm/snap` ([`VmSpec::snap_dir`]).
+    pub snap_dir: PathBuf,
     /// Lazily served disks: fetched in full before a snapshot copies them.
     pub lazy: Vec<Arc<LazyFile>>,
 }
@@ -67,7 +69,7 @@ impl Shape {
             net: spec.net.is_some(),
             attached: spec.tap.is_some(),
             disks: spec.disks.clone(),
-            run_dir: spec.run_dir.clone(),
+            snap_dir: spec.snap_dir(),
         }
     }
 
@@ -122,7 +124,7 @@ impl Shape {
     /// The host side of [`VMM_DIR`], emptied for a new snapshot; returns the directory's
     /// identity for [`Shape::finish`].
     pub fn vmm_dir(&self) -> Result<DirId> {
-        let dir = self.run_dir.join("sock/snapshot");
+        let dir = self.snap_dir.join("snapshot");
         // The VMM may have left anything here; `remove_dir_all` never follows symlinks.
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -135,17 +137,17 @@ impl Shape {
     /// Collects the VMM's files from [`Shape::vmm_dir`] into `dest`, copies the writable
     /// disks, and writes `bundle.json` last, so a bundle with one is complete.
     ///
-    /// The VMM can write `<run_dir>/sock`, so it could have swapped its snapshot directory for
-    /// a symlink to a host directory. The directory is therefore first moved out of its reach
-    /// (into `<run_dir>`, which the VMM never sees) and must still be the one `vmm_dir` made;
+    /// The VMM can write `/vm/snap`, so it could have swapped its snapshot directory for a
+    /// symlink to a host directory. The directory is therefore first moved out of its reach
+    /// (next to `/vm/snap`'s host side, which the VMM never sees) and must still be the one `vmm_dir` made;
     /// from there only regular files are taken, never through a symlink.
     pub fn finish(&self, layout: Layout, dest: &Path, made: DirId) -> Result<SnapshotBundle> {
-        let src = self.run_dir.join("snapshot-taken");
+        let src = self.snap_dir.with_file_name("snapshot-taken");
         match std::fs::remove_dir_all(&src) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
-        std::fs::rename(self.run_dir.join("sock/snapshot"), &src)?;
+        std::fs::rename(self.snap_dir.join("snapshot"), &src)?;
         if DirId::of(&src).ok() != Some(made) {
             // A symlink or another directory: never read through it, and leave its target be.
             let _ = std::fs::remove_file(&src);
@@ -159,7 +161,7 @@ impl Shape {
             bundle::take_file(&src.join(name), dest, name)?;
         }
         for (n, d) in self.disks.iter().enumerate().filter(|(_, d)| !d.read_only) {
-            bundle::copy_sparse(&std::fs::File::open(&d.path)?, &dest.join(bundle::disk_file(n)))?;
+            bundle::copy_sparse(&std::fs::File::open(&d.path)?, &dest.join(bundle::disk_file(n)))?.sync_all()?;
         }
         bundle::write_info(dest, &self.info(layout)?)?;
         let _ = std::fs::remove_dir_all(&src);
@@ -347,6 +349,7 @@ impl Restore {
             tap: None,
             console_log: rs.console_log.clone(),
             run_dir: rs.run_dir.clone(),
+            scratch_dir: rs.scratch_dir.clone(),
         };
         Ok(Self {
             info,
@@ -600,7 +603,7 @@ mod tests {
             net: false,
             attached: false,
             disks: Vec::new(),
-            run_dir: run.to_path_buf(),
+            snap_dir: run.join("vmm"),
             lazy: Vec::new(),
         }
     }
@@ -620,14 +623,14 @@ mod tests {
     fn a_snapshot_directory_swapped_for_a_symlink_is_never_read() {
         let run = tempfile::tempdir().unwrap();
         let host = tempfile::tempdir().unwrap();
-        std::fs::create_dir(run.path().join("sock")).unwrap();
+        std::fs::create_dir(run.path().join("vmm")).unwrap();
         let s = shape(run.path());
         let made = s.vmm_dir().unwrap();
         // The VMM swaps its directory for a link to a host directory holding the right names.
         std::fs::write(host.path().join("vmstate"), b"host secret").unwrap();
         std::fs::write(host.path().join("memory"), b"host secret").unwrap();
-        std::fs::remove_dir(run.path().join("sock/snapshot")).unwrap();
-        std::os::unix::fs::symlink(host.path(), run.path().join("sock/snapshot")).unwrap();
+        std::fs::remove_dir(run.path().join("vmm/snapshot")).unwrap();
+        std::os::unix::fs::symlink(host.path(), run.path().join("vmm/snapshot")).unwrap();
         let dest = run.path().join("bundle");
         bundle::prepare_dest(&dest).unwrap();
         let err = s.finish(crate::bundle::tests::FC, &dest, made);
@@ -643,11 +646,11 @@ mod tests {
     #[test]
     fn finish_collects_the_vmms_files() {
         let run = tempfile::tempdir().unwrap();
-        std::fs::create_dir(run.path().join("sock")).unwrap();
+        std::fs::create_dir(run.path().join("vmm")).unwrap();
         let s = shape(run.path());
         let made = s.vmm_dir().unwrap();
-        std::fs::write(run.path().join("sock/snapshot/vmstate"), b"state").unwrap();
-        std::fs::File::create(run.path().join("sock/snapshot/memory"))
+        std::fs::write(run.path().join("vmm/snapshot/vmstate"), b"state").unwrap();
+        std::fs::File::create(run.path().join("vmm/snapshot/memory"))
             .unwrap()
             .set_len(64 << 20)
             .unwrap();
