@@ -29,6 +29,12 @@ pub struct VmSpec {
     pub disks: Vec<Disk>,
     pub vcpus: u8,
     pub memory_mib: u32,
+    /// Memory that can be plugged in while the VM runs, on top of `memory_mib`
+    /// ([`crate::Vm::plug_memory`]): a multiple of [`HOTPLUG_ALIGN_MIB`], 0 for none. It takes
+    /// one virtio device and nothing of the host's until it is plugged. The guest must bring
+    /// new memory online (kernel argument `memhp_default_state=`), and a VM with it cannot be
+    /// snapshotted.
+    pub hotplug_memory_mib: u32,
     pub vsock: Option<VsockSpec>,
     /// A NIC in the VM's own network namespace (kiln spec §9.3).
     pub net: Option<NetSpec>,
@@ -42,6 +48,9 @@ pub struct VmSpec {
     /// The VMM itself sees only `<run_dir>/sock`, its sockets and own logs.
     pub run_dir: PathBuf,
 }
+
+/// What [`VmSpec::hotplug_memory_mib`] is a multiple of.
+pub const HOTPLUG_ALIGN_MIB: u32 = 128;
 
 /// How the guest must end itself so that the VMM process exits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +78,8 @@ pub struct Capabilities {
     /// Whether a lazy restore maps guest memory on demand. When false, a lazy restore still
     /// works, but fetches all of the memory (not its zero chunks) before the guest resumes.
     pub lazy_memory: bool,
+    /// Whether [`VmSpec::hotplug_memory_mib`] works. When false, a spec with it is refused.
+    pub supports_memory_hotplug: bool,
     pub guest_exit: GuestExit,
     /// The guest console device, e.g. `ttyS0`.
     pub console: &'static str,
@@ -156,9 +167,12 @@ impl std::fmt::Debug for RestoreSpec {
 }
 
 impl VmSpec {
-    /// The virtio devices this VM needs: its disks, vsock and network.
+    /// The virtio devices this VM needs: its disks, vsock, network and pluggable memory.
     pub fn devices_needed(&self) -> u32 {
-        self.disks.len() as u32 + u32::from(self.vsock.is_some()) + u32::from(self.has_nic())
+        self.disks.len() as u32
+            + u32::from(self.vsock.is_some())
+            + u32::from(self.has_nic())
+            + u32::from(self.hotplug_memory_mib > 0)
     }
 
     /// The VM has a network interface (its own network, or an attached tap).
@@ -179,6 +193,17 @@ impl VmSpec {
             return Err(crate::Error::InvalidSpec(
                 "at least 1 vCPU and 64 MiB of memory are required".into(),
             ));
+        }
+        if self.hotplug_memory_mib > 0 {
+            if !caps.supports_memory_hotplug {
+                return Err(crate::Error::Unsupported("memory hotplug on this backend"));
+            }
+            if self.hotplug_memory_mib % HOTPLUG_ALIGN_MIB != 0 {
+                return Err(crate::Error::InvalidSpec(format!(
+                    "pluggable memory must be a multiple of {HOTPLUG_ALIGN_MIB} MiB, not {} MiB",
+                    self.hotplug_memory_mib
+                )));
+            }
         }
         if self
             .cmdline
@@ -245,6 +270,7 @@ mod tests {
                 .collect(),
             vcpus: 1,
             memory_mib: 128,
+            hotplug_memory_mib: 0,
             vsock: Some(VsockSpec { guest_cid: 3 }),
             net: None,
             tap: None,
@@ -261,6 +287,7 @@ mod tests {
         supports_balloon: true,
         supports_drive_remap: false,
         lazy_memory: false,
+        supports_memory_hotplug: true,
         guest_exit: GuestExit::Poweroff,
         console: "ttyAMA0",
     };
@@ -367,6 +394,29 @@ mod tests {
             ..kiln0()
         });
         assert!(matches!(s.check(&CAPS), Err(crate::Error::InvalidSpec(m)) if m.contains("MAC")));
+    }
+
+    #[test]
+    fn pluggable_memory_takes_a_device_and_needs_a_backend_that_plugs_it() {
+        let mut s = spec(28);
+        s.hotplug_memory_mib = 1024;
+        assert!(s.check(&CAPS).is_ok(), "28 disks + vsock + memory + rng = 31");
+        s.disks = spec(29).disks;
+        assert!(matches!(
+            s.check(&CAPS),
+            Err(crate::Error::TooManyDevices { requested: 31, .. })
+        ));
+        let mut s = spec(1);
+        s.hotplug_memory_mib = 100;
+        assert!(matches!(s.check(&CAPS), Err(crate::Error::InvalidSpec(m)) if m.contains("128 MiB")));
+        s.hotplug_memory_mib = 128;
+        let none = Capabilities {
+            supports_memory_hotplug: false,
+            ..CAPS
+        };
+        assert!(matches!(s.check(&none), Err(crate::Error::Unsupported(_))));
+        s.hotplug_memory_mib = 0;
+        assert!(s.check(&none).is_ok());
     }
 
     #[test]

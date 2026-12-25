@@ -505,7 +505,10 @@ fn binds(spec: &VmSpec) -> Vec<Mount> {
 /// one for the VMM's own threads, and tasks for its device threads.
 fn vm_cgroup(spec: &VmSpec) -> Cgroup {
     Cgroup {
-        memory_mib: spec.memory_mib + 256,
+        memory_mib: spec
+            .memory_mib
+            .saturating_add(spec.hotplug_memory_mib)
+            .saturating_add(256),
         cpu_percent: (u32::from(spec.vcpus) + 1) * 100,
         tasks: 64 + u32::from(spec.vcpus) + 2 * spec.devices_needed(),
     }
@@ -820,6 +823,7 @@ mod tests {
             ],
             vcpus: 2,
             memory_mib: 512,
+            hotplug_memory_mib: 0,
             vsock: None,
             net: None,
             tap: None,
@@ -1100,6 +1104,13 @@ mod tests {
             scope_properties(&vm_cgroup(&spec())),
             ["-p", "MemoryMax=768M", "-p", "CPUQuota=300%", "-p", "TasksMax=70"]
         );
+    }
+
+    #[test]
+    fn the_scope_leaves_room_for_memory_plugged_in_later() {
+        let mut s = spec();
+        s.hotplug_memory_mib = 1024;
+        assert_eq!(vm_cgroup(&s).memory_mib, 512 + 1024 + 256);
     }
 
     #[test]

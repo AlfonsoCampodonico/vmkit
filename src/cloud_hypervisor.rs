@@ -16,7 +16,7 @@ use crate::process::Proc;
 use crate::sandbox::{self, Mount};
 use crate::snapshot::{self, Restore, Shape};
 use crate::spec::{Capabilities, GuestExit, RestoreSpec, SnapshotBundle, VmEnd, VmSpec};
-use crate::vmm::{Vm, Vmm};
+use crate::vmm::{Vm, Vmm, check_plug};
 
 pub const MIN_VERSION: Version = (53, 0, 0);
 const NAME: &str = "cloud-hypervisor";
@@ -99,6 +99,8 @@ impl CloudHypervisor {
             vsock: None,
             caps: self.capabilities(),
             shape,
+            memory_mib: spec.memory_mib,
+            pluggable_mib: spec.hotplug_memory_mib,
         };
         vm.proc.wait_for_socket(&vm.api)?;
         Ok(vm)
@@ -205,6 +207,7 @@ impl Vmm for CloudHypervisor {
             // Cloud Hypervisor copies a snapshot's memory in before it resumes, unless it
             // may use userfaultfd (lazy-restore design §3).
             lazy_memory: self.uffd != Uffd::None,
+            supports_memory_hotplug: true,
             guest_exit: GuestExit::Poweroff,
             console: if self.arch == "aarch64" { "ttyAMA0" } else { "ttyS0" },
         }
@@ -265,6 +268,9 @@ struct ChVm {
     vsock: Option<PathBuf>,
     caps: Capabilities,
     shape: Shape,
+    /// [`VmSpec::memory_mib`] and [`VmSpec::hotplug_memory_mib`].
+    memory_mib: u32,
+    pluggable_mib: u32,
 }
 
 impl ChVm {
@@ -304,7 +310,7 @@ impl ChVm {
         let mut config = json!({
             "payload": payload,
             "cpus": {"boot_vcpus": spec.vcpus, "max_vcpus": spec.vcpus},
-            "memory": {"size": u64::from(spec.memory_mib) << 20},
+            "memory": memory_config(spec),
             "disks": spec
                 .disks
                 .iter()
@@ -329,6 +335,26 @@ impl ChVm {
         }
         self.call("vm.create", Some(config))
     }
+}
+
+/// The `vm.create` memory. Cloud Hypervisor documents that a pluggable region must be a multiple
+/// of 2 GiB on x86_64 (a guest's largest memory block) and 512 MiB on aarch64: it is rounded up
+/// to 2 GiB, which reserves only addresses.
+fn memory_config(spec: &VmSpec) -> Value {
+    let mut m = json!({"size": u64::from(spec.memory_mib) << 20});
+    if spec.hotplug_memory_mib > 0 {
+        m["hotplug_method"] = json!("VirtioMem");
+        m["hotplug_size"] = json!((u64::from(spec.hotplug_memory_mib) << 20).next_multiple_of(2 << 30));
+    }
+    m
+}
+
+/// The memory plugged in on top of `boot_mib`, from the body of `vm.info`: its
+/// `memory_actual_size` is the boot memory plus what is plugged (vmkit adds no balloon).
+fn plugged(body: &str, boot_mib: u32) -> Option<u32> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let actual = v["memory_actual_size"].as_u64()?;
+    u32::try_from(actual.checked_sub(u64::from(boot_mib) << 20)? >> 20).ok()
 }
 
 /// The `vm.create` NIC: vmkit's own tap in the VM's namespace, or the caller's attached one.
@@ -394,6 +420,25 @@ impl Vm for ChVm {
         self.vsock.as_deref()
     }
 
+    fn plug_memory(&mut self, mib: u32) -> Result<()> {
+        check_plug(mib, self.pluggable_mib)?;
+        let ram = u64::from(self.memory_mib) + u64::from(mib);
+        self.call("vm.resize", Some(json!({"desired_ram": ram << 20})))
+    }
+
+    fn plugged_memory(&mut self) -> Result<u32> {
+        check_plug(0, self.pluggable_mib)?;
+        const INFO: &str = "/api/v1/vm.info";
+        let r = self.proc.request(&self.api, "GET", INFO, None)?;
+        plugged(&r.body, self.memory_mib).ok_or_else(|| Error::Api {
+            backend: NAME,
+            method: "GET",
+            path: INFO.into(),
+            status: r.status,
+            body: r.body,
+        })
+    }
+
     fn set_egress(&mut self, gate: EgressGate) -> Result<()> {
         self.proc.set_egress(gate)
     }
@@ -429,6 +474,7 @@ mod tests {
             ],
             vcpus: 1,
             memory_mib: 128,
+            hotplug_memory_mib: 0,
             vsock: None,
             net: None,
             tap: None,
@@ -457,6 +503,20 @@ mod tests {
         .map(|(p, a)| (p.to_string(), a.to_string()))
         .collect();
         assert_eq!(rules(&spec()), expected);
+    }
+
+    #[test]
+    fn pluggable_memory_is_a_virtio_mem_region_of_whole_2_gib() {
+        let mut s = spec();
+        assert_eq!(memory_config(&s), json!({"size": 128u64 << 20}));
+        s.hotplug_memory_mib = 3072;
+        assert_eq!(
+            memory_config(&s),
+            json!({"size": 128u64 << 20, "hotplug_method": "VirtioMem", "hotplug_size": 4u64 << 30})
+        );
+        let info = json!({"memory_actual_size": (128u64 + 256) << 20}).to_string();
+        assert_eq!(plugged(&info, 128), Some(256));
+        assert_eq!(plugged("{}", 128), None);
     }
 
     #[test]
