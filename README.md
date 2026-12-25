@@ -199,6 +199,7 @@ What each step does on each backend:
 | `start` | `PUT /actions` `InstanceStart` | `PUT /api/v1/vm.boot` |
 | `pause` / `resume` | `PATCH /vm` `Paused` / `Resumed` | `PUT /api/v1/vm.pause` / `vm.resume` |
 | `kill` | SIGKILL to the VMM (by pidfd, after checking it is still the helper's child), else to the helper | same |
+| `swap_disk` | hard-links the new file into `VmSpec::swap_dir` (bound at `/vm/swap`, its read-only half read-only), then `PATCH /drives/disk<n>` | `create` refuses a spec with a `swap_dir` |
 | `set_egress` | `vmkit-sandbox nft` enters the VM's user and network namespaces (by pidfd, after the same check) and runs one `nft -f -` transaction that refills the `forward` chain | same |
 | guest ends the VM | `reboot` | `poweroff`; a reset is stopped by the backstop |
 | `snapshot` | pause, `PUT /snapshot/create` (Full) into `/vm/sock/snapshot`, then the files move into the bundle and writable disks are copied sparsely | `vm.pause`, `vm.snapshot` into `/vm/sock/snapshot`, then the same |
@@ -310,7 +311,7 @@ flowchart TB
 
 For a VMM specifically:
 
-- The root is a read-only 1 MiB tmpfs holding only `/dev/kvm`, `/dev/null`, `/dev/urandom`, `/dev/net/tun` (with a network), `/vmm` (the VMM binary), `/vm/kernel`, `/vm/initramfs`, `/vm/disk/<n>` and `/vm/sock/` (`<run_dir>/sock`). Its paths never depend on where files live on the host.
+- The root is a read-only 1 MiB tmpfs holding only `/dev/kvm`, `/dev/null`, `/dev/urandom`, `/dev/net/tun` (with a network), `/vmm` (the VMM binary), `/vm/kernel`, `/vm/initramfs`, `/vm/disk/<n>`, `/vm/swap/` (with a `swap_dir`) and `/vm/sock/` (`<run_dir>/sock`). Its paths never depend on where files live on the host.
 - Files are attached by descriptor, and a symlink as the final path component is refused; symlinks in the directories above it are followed. The library reads and creates the VMM's own files in `<run_dir>/sock` the same way (`O_NOFOLLOW`), so a VMM cannot point them elsewhere.
 - Limits: 1024 open files, 256 processes, no core dumps. The cgroup scope allows the guest memory plus 256 MiB, one CPU per vCPU plus one, and `64 + vcpus + 2 x devices` tasks.
 - vmkit does not add its own seccomp filter to VMMs. Firecracker applies its built-in filters; Cloud Hypervisor runs with `--seccomp true` and Landlock rules for the kernel, initramfs, disks (read-only or read-write as declared), `/vm/sock` and the tun device.
@@ -333,6 +334,7 @@ All public items are re-exported from the crate root unless a module is named.
 | `Vmm::create(&VmSpec) -> Result<Box<dyn Vm>>` | Starts the VMM in the sandbox and configures it; the guest has not started. |
 | `Vmm::restore(&SnapshotBundle, &RestoreSpec) -> Result<Box<dyn Vm>>` | Checks the bundle (`bundle.json`, file set, sizes, VMM, version, arch) and restores it paused in a fresh VMM. `RestoreSpec::disks` gives each disk as `RestoreDisk::Captured` or `RestoreDisk::Host(path)`; `chunks` (a `vmkit::lazy::ChunkSource`) serves the files listed in the bundle's `lazy.json`; `scratch_dir` holds disk copies and lazy backing files. The bundle is never written. |
 | `Vm::start`, `pause`, `resume`, `kill` | Lifecycle; `kill` is idempotent and keeps the end reason of a VM that already ended. |
+| `Vm::swap_disk(usize, &Path) -> Result<()>` | Puts another file behind a disk of the running VM, for a VM with a `VmSpec::swap_dir` (Firecracker). |
 | `Vm::wait() -> Result<VmEnd>`, `wait_timeout(Duration) -> Result<Option<VmEnd>>` | Block until the VMM exits. |
 | `Vm::snapshot(&Path) -> Result<SnapshotBundle>` | Pauses the VM and writes a bundle into an empty or missing directory; the VM stays paused. `SnapshotBundle::info()` reads its `BundleInfo`. |
 | `vmkit::lazy::{ChunkSource, LazyIndex, DirCache, split}` | Lazy restore: the chunk source trait (every chunk is verified by vmkit), the `lazy.json` index, a directory chunk cache, and a chunker. |
@@ -354,7 +356,7 @@ All public items are re-exported from the crate root unless a module is named.
 | `supports_diff_snapshot`, `supports_balloon`, `supports_drive_remap` | true, true, true | false, true, false | false, false, false |
 | `lazy_memory` | true | true when the caller may use `/dev/userfaultfd` or `vm.unprivileged_userfaultfd` is 1 | false |
 
-The `supports_*` fields describe the backends; vmkit does not implement those features yet.
+`supports_drive_remap` says whether `Vm::swap_disk` works. Diff snapshots and balloons describe the backends only; vmkit does not implement them yet.
 
 ### Errors
 

@@ -35,6 +35,10 @@ pub struct VmSpec {
     /// A NIC on a tap the caller made in its own network namespace, where the VMM then
     /// stays ([`TapAttach`]). A VM has `net` or `tap`, not both.
     pub tap: Option<TapAttach>,
+    /// Lets [`crate::Vm::swap_disk`] give the running VM's disks other files: a private directory,
+    /// which must exist, on the filesystem of those files (they are hard-linked into it).
+    /// Needs [`Capabilities::supports_drive_remap`].
+    pub swap_dir: Option<PathBuf>,
     /// Guest serial output is appended here. It is opened (create, append) in the caller's
     /// process before the VMM starts, so it may be a FIFO the caller reads.
     pub console_log: PathBuf,
@@ -193,6 +197,7 @@ impl VmSpec {
         let paths = [&self.kernel, &self.console_log, &self.run_dir]
             .into_iter()
             .chain(self.initramfs.as_ref())
+            .chain(self.swap_dir.as_ref())
             .chain(self.disks.iter().map(|d| &d.path));
         for path in paths {
             if path.to_str().is_none() {
@@ -207,6 +212,17 @@ impl VmSpec {
                 "run_dir {} is not an existing directory",
                 self.run_dir.display()
             )));
+        }
+        if let Some(dir) = &self.swap_dir {
+            if !caps.supports_drive_remap {
+                return Err(crate::Error::Unsupported("swapping a disk on this backend"));
+            }
+            if !dir.is_dir() {
+                return Err(crate::Error::InvalidSpec(format!(
+                    "swap_dir {} is not an existing directory",
+                    dir.display()
+                )));
+            }
         }
         if let Some(n) = &self.net {
             n.check().map_err(crate::Error::InvalidSpec)?;
@@ -248,6 +264,7 @@ mod tests {
             vsock: Some(VsockSpec { guest_cid: 3 }),
             net: None,
             tap: None,
+            swap_dir: None,
             console_log: "c".into(),
             run_dir: here(),
         }
@@ -301,6 +318,20 @@ mod tests {
         s.run_dir = bad;
         assert!(matches!(s.check(&CAPS), Err(crate::Error::InvalidSpec(_))));
         assert!(spec(1).check(&CAPS).is_ok());
+    }
+
+    #[test]
+    fn a_swap_dir_needs_a_backend_that_can_swap() {
+        let mut s = spec(1);
+        s.swap_dir = Some(here());
+        assert!(matches!(s.check(&CAPS), Err(crate::Error::Unsupported(_))));
+        let caps = Capabilities {
+            supports_drive_remap: true,
+            ..CAPS
+        };
+        assert!(s.check(&caps).is_ok());
+        s.swap_dir = Some(here().join("missing"));
+        assert!(matches!(s.check(&caps), Err(crate::Error::InvalidSpec(_))));
     }
 
     #[test]

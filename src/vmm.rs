@@ -37,6 +37,18 @@ pub trait Vm: Send {
     fn capabilities(&self) -> Capabilities;
     /// The host side of the vsock device, if the spec had one.
     fn vsock_socket(&self) -> Option<&Path>;
+    /// Puts the host file `path` behind disk `disk` (its index in [`VmSpec::disks`]) of the
+    /// running VM, which keeps the disk's name and whether it is read-only. The guest sees the
+    /// disk's size change, a moment later. It must not be using the disk: what it had open or
+    /// cached of the old file is not dropped for it. `path` is a regular file (not a symlink) on
+    /// the filesystem of [`VmSpec::swap_dir`], and the VMM writes to that very file when the disk
+    /// is writable. A VM with a swapped disk cannot be snapshotted.
+    ///
+    /// Fails with [`Error::Unsupported`] for a VM without a `swap_dir`.
+    fn swap_disk(&mut self, disk: usize, path: &Path) -> Result<()> {
+        let _ = (disk, path);
+        Err(Error::Unsupported("swapping a disk of a VM without a swap_dir"))
+    }
     /// Closes or reopens the guest's egress while the VM runs, without touching anything
     /// else: [`EgressGate::Closed`] drops everything the guest sends through its namespace
     /// (new connections, DNS, and connections it opened while egress was open) but its

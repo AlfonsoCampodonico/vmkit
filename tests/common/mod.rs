@@ -72,6 +72,7 @@ impl Case {
             vsock: None,
             net: None,
             tap: None,
+            swap_dir: None,
             console_log: self.dir.path().join("console.log"),
             run_dir: self.dir.path().to_path_buf(),
         }

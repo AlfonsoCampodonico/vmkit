@@ -307,6 +307,7 @@ mod tests {
             vsock: None,
             net: None,
             tap: None,
+            swap_dir: None,
             console_log: run_dir.join("console.log"),
             run_dir: run_dir.to_path_buf(),
         }

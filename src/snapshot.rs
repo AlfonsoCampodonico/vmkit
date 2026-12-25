@@ -49,6 +49,8 @@ pub(crate) struct Shape {
     /// The VM's NIC is on its caller's tap ([`crate::TapAttach`]), which a bundle cannot
     /// record: such a VM is never snapshotted.
     pub attached: bool,
+    /// A disk was swapped: the VMM records a path only this VM's sandbox has.
+    pub swapped: bool,
     /// The host files behind the VM's disks, in order.
     pub disks: Vec<Disk>,
     pub run_dir: PathBuf,
@@ -66,6 +68,7 @@ impl Shape {
             vsock: spec.vsock,
             net: spec.net.is_some(),
             attached: spec.tap.is_some(),
+            swapped: false,
             disks: spec.disks.clone(),
             run_dir: spec.run_dir.clone(),
         }
@@ -115,6 +118,9 @@ impl Shape {
     pub fn check_snapshot(&self) -> Result<()> {
         if self.attached {
             return Err(Error::Unsupported("a snapshot of a VM on an attached tap"));
+        }
+        if self.swapped {
+            return Err(Error::Unsupported("a snapshot of a VM with a swapped disk"));
         }
         Ok(())
     }
@@ -345,6 +351,7 @@ impl Restore {
             net: rs.net.clone(),
             // A bundle never holds a VM on an attached tap (Shape::check_snapshot).
             tap: None,
+            swap_dir: None,
             console_log: rs.console_log.clone(),
             run_dir: rs.run_dir.clone(),
         };
@@ -599,6 +606,7 @@ mod tests {
             vsock: None,
             net: false,
             attached: false,
+            swapped: false,
             disks: Vec::new(),
             run_dir: run.to_path_buf(),
             lazy: Vec::new(),
@@ -611,6 +619,7 @@ mod tests {
         assert!(shape(run.path()).check_snapshot().is_ok());
         let attached = Shape {
             attached: true,
+            swapped: false,
             ..shape(run.path())
         };
         assert!(matches!(attached.check_snapshot(), Err(Error::Unsupported(_))));
