@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the pinned Firecracker and Cloud Hypervisor releases for this machine's
 # arch into DIR (default ~/.local/bin), verifying each download's SHA-256.
-# These are the versions vmkit's MIN_VERSION constants and contract suite are tested with.
+# These are the versions the test suites run on; the MIN_VERSION constants can be older.
 set -euo pipefail
 dir=${1:-$HOME/.local/bin}
 arch=$(uname -m)
