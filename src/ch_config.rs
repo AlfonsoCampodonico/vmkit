@@ -263,8 +263,12 @@ pub(crate) fn rewrite(snapshot: &Value, info: &BundleInfo, landlock: Vec<Value>)
     match (get("vsock"), info.vsock) {
         (Value::Null, None) => {}
         (v, Some(want)) if !v.is_null() => {
-            let mut v = pick("vsock", &v, &[DEVICE, &["cid", "socket"]].concat())?;
+            let mut v = pick("vsock", &v, &[DEVICE, &["cid", "socket", "socket_type"]].concat())?;
             require("vsock", &v, "cid", &json!(want.guest_cid))?;
+            // Recorded since Cloud Hypervisor 55; vmkit never asks for another type.
+            if v.contains_key("socket_type") {
+                require("vsock", &v, "socket_type", &json!("Stream"))?;
+            }
             v.insert("socket".into(), json!(sandbox::inside("vsock.sock")));
             scalars("vsock", &v)?;
             config["vsock"] = Value::Object(v);
@@ -431,6 +435,22 @@ mod tests {
         assert_eq!(c["debug_console"], json!({"mode": "Off", "iobase": 233}));
         v["debug_console"] = json!({"file": "/etc/passwd", "mode": "File", "iobase": 233});
         assert!(refused(&v).contains("debug_console.file"));
+    }
+
+    #[test]
+    fn what_cloud_hypervisor_55_adds_is_kept_or_refused() {
+        let mut v = snapshot();
+        v["vsock"]["socket_type"] = json!("Stream");
+        v["cpus"]["kvm_hint_realtime"] = json!(false);
+        v["disks"][0]["guest_block_size"] = Value::Null;
+        let c = rewrite(&v, &info(), rules()).unwrap();
+        assert_eq!(c["vsock"]["socket_type"], "Stream");
+        v["vsock"]["socket_type"] = json!("SeqPacket");
+        assert!(refused(&v).contains("vsock.socket_type"));
+        // A CPU profile can name a file on the host.
+        let mut v = snapshot();
+        v["cpus"]["profile"] = json!({"File": "/etc/passwd"});
+        assert!(refused(&v).contains("cpus.profile"));
     }
 
     #[test]
