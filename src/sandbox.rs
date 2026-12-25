@@ -11,8 +11,8 @@
 //! and `pasta`. The README's "Sandboxing any program" describes each option.
 //!
 //! A VMM runs in an empty root: a read-only tmpfs with only its devices, `/vmm` (itself),
-//! `/vm/kernel`, `/vm/initramfs`, `/vm/disk/<n>` and `/vm/sock/`, which is `<run_dir>/sock`
-//! on the host. Its paths never depend on where files live on the host.
+//! `/vm/kernel`, `/vm/initramfs`, `/vm/disk/<n>`, `/vm/sock/`, which is `<run_dir>/sock` on
+//! the host, and `/vm/snap/`, which snapshots are written into (`VmSpec::scratch_dir`). Its paths never depend on where files live on the host.
 
 use std::net::IpAddr;
 use std::os::unix::process::CommandExt;
@@ -419,6 +419,8 @@ pub(crate) const KERNEL: &str = "/vm/kernel";
 pub(crate) const INITRAMFS: &str = "/vm/initramfs";
 /// The VMM's own directory inside the sandbox: sockets and the logs it writes itself.
 pub(crate) const SOCK: &str = "/vm/sock";
+/// The directory the VMM writes snapshots into, inside the sandbox ([`VmSpec::snap_dir`]).
+pub(crate) const SNAP: &str = "/vm/snap";
 /// A restored VM's snapshot files, inside the sandbox.
 pub(crate) const SNAPSHOT: &str = "/vm/snapshot";
 /// The tap's device, inside the sandbox.
@@ -498,6 +500,7 @@ fn binds(spec: &VmSpec) -> Vec<Mount> {
         binds.push(bind(&d.path, &disk(n), !d.read_only));
     }
     binds.push(bind(&spec.run_dir.join("sock"), SOCK, true));
+    binds.push(bind(&spec.snap_dir(), SNAP, true));
     binds
 }
 
@@ -825,6 +828,7 @@ mod tests {
             tap: None,
             console_log: "/run/vm/console.log".into(),
             run_dir: "/run/vm".into(),
+            scratch_dir: None,
         }
     }
 
@@ -1067,10 +1071,18 @@ mod tests {
             ("/d/ro.img", "/vm/disk/0", false),
             ("/d/rw.img", "/vm/disk/1", true),
             ("/run/vm/sock", "/vm/sock", true),
+            ("/run/vm/vmm", "/vm/snap", true),
         ];
         let expected: Vec<(String, String, bool)> =
             expected.into_iter().map(|(s, d, w)| (s.into(), d.into(), w)).collect();
         assert_eq!(t, expected);
+
+        // Snapshots are written into the scratch directory when there is one.
+        let mut s = spec();
+        s.scratch_dir = Some("/big".into());
+        let t = targets(&vmm_spec(&s, Path::new("/bin/vmm"), &[], &[]).mounts);
+        assert!(t.contains(&("/big/vmm".into(), "/vm/snap".into(), true)));
+        assert!(t.contains(&("/run/vm/sock".into(), "/vm/sock".into(), true)));
     }
 
     #[test]

@@ -96,8 +96,14 @@ fn restore_from(c: &Case, bundle: &SnapshotBundle, chunks: Option<Arc<dyn ChunkS
 /// Boots a counting guest, snapshots it once it has counted a few times, and kills it.
 /// Returns the bundle and the last count before the snapshot.
 fn snapshot_a_counting_guest(c: &Case, mark: &str) -> (SnapshotBundle, u64) {
-    let mut vm = c.vmm.create(&counting_spec(c, mark)).expect("create");
+    let mut spec = counting_spec(c, mark);
+    // The VMM writes the snapshot here, never into the run directory.
+    let scratch = c.dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    spec.scratch_dir = Some(scratch.clone());
+    let mut vm = c.vmm.create(&spec).expect("create");
     vm.start().unwrap();
+    assert!(scratch.join("vmm").is_dir() && !c.dir.path().join("vmm").exists());
     c.await_console("VMKIT-COUNT", 5);
     let bundle = vm.snapshot(&c.dir.path().join("bundle")).expect("snapshot");
     let at = *counts(&c.console()).last().unwrap();
