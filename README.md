@@ -24,7 +24,7 @@ Version 0.1.0. Not published to crates.io; consumers depend on it by git revisio
 | Area | State | Notes |
 |---|---|---|
 | Firecracker backend: create, start, pause, resume, kill, wait | Works | Firecracker 1.17.0 or later. Contract, network and pause suites on x86_64 (CI) and aarch64 (Lima). |
-| Cloud Hypervisor backend: same operations | Works | Cloud Hypervisor 53.0 or later. On aarch64 under nested virtualization, a guest can stay stuck after `resume` while other VMs load the host; see [Tests](#tests). |
+| Cloud Hypervisor backend: same operations | Works | Cloud Hypervisor 53.0 or later. On aarch64 under nested virtualization, guests often stall; see [Tests](#tests). |
 | Disks, vsock, one NIC per VM | Works | Raw disk images only. vsock uses each VMM's Unix-socket scheme; guest-initiated connections are tested. |
 | Guest networking (tap, nftables policy, `pasta` egress, port forwards) | Works | IPv4 egress, and IPv6 egress with `NetSpec::ipv6` (NAT'd behind a ULA); port forwards are IPv4 only. |
 | VMM sandbox (`vmkit-sandbox`) | Works | Linux only. Refuses to run as root. |
@@ -432,7 +432,7 @@ Both depend on vmkit by git revision (`vmkit = { git = "https://github.com/Alfon
 ## Requirements
 
 - Linux with KVM (`/dev/kvm`, user in the `kvm` group).
-- Firecracker 1.17.0 or later and Cloud Hypervisor 53.0 or later. `scripts/install-vmms.sh [DIR]` installs exactly those versions (SHA-256 checked) into `DIR` (default `~/.local/bin`).
+- Firecracker 1.17.0 or later and Cloud Hypervisor 53.0 or later. `scripts/install-vmms.sh [DIR]` installs the versions the tests run on, Firecracker 1.17.0 and Cloud Hypervisor 55.0 (SHA-256 checked), into `DIR` (default `~/.local/bin`).
 - The `vmkit-sandbox` helper, built from this crate (`cargo build --release --bin vmkit-sandbox`). Install it to a root-owned path such as `/usr/local/bin`: on Ubuntu 23.10 and later, `scripts/install-apparmor.sh <path>` grants user namespaces to any binary at that path, so the path must not be writable by you. The script uses sudo and does nothing where AppArmor does not restrict user namespaces.
 - For networking: `pasta` (passt 2024-02-20 or later, as in Ubuntu 24.04 and Debian 13), `nft` and `ip`.
 - For `Ids::Subordinate`: `newuidmap` and `newgidmap` (`uidmap` on Debian and Ubuntu) and a range of at least `count` ids for the user in `/etc/subuid` and `/etc/subgid`.
@@ -530,8 +530,9 @@ CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, clippy and the unit te
 
 Notes:
 
+- Cloud Hypervisor on aarch64 under nested virtualization (Lima on Apple Silicon) often stalls, and the more device I/O a guest does the more often. With no vmkit involved, on an M4 Pro with macOS 27.0.1 and Linux 7.0 in the Lima VM, a guest that wrote to a disk and then used vsock stalled in 19 of 24 runs on 55.0 and 21 of 24 on 53.0; Firecracker 1.17 stalled in none of 23. A stalled vCPU loops through WFI at 100% CPU while KVM holds an interrupt, usually a virtio one, that the guest never takes. Native arm64 KVM is untested. Use Firecracker there, and judge the Cloud Hypervisor suites on x86_64.
 - Pause and resume run alone: Cloud Hypervisor 53 on aarch64 can leave a guest stuck after a resume while other VMs load the host. That was reproduced with plain `ch-remote` under nested virtualization; Firecracker is unaffected.
-- The snapshot suite runs alone too. On aarch64 under nested virtualization, a Cloud Hypervisor 53 guest restored from a snapshot does not run after `resume`: it printed nothing for a minute. That was reproduced with plain `cloud-hypervisor` and `ch-remote`, with no vmkit involved. The Cloud Hypervisor restore tests are judged on x86_64, where they pass; the bundle checks pass on both. A `Copy` restore there also takes seconds to minutes.
+- The snapshot suite runs alone too. On aarch64 under nested virtualization, a Cloud Hypervisor guest (53.0 or 55.0) restored from a snapshot does not run after `resume`: it printed nothing for a minute. That was reproduced on 53.0 with plain `cloud-hypervisor` and `ch-remote`, with no vmkit involved. The Cloud Hypervisor restore tests are judged on x86_64, where they pass; the bundle checks pass on both. A `Copy` restore there also takes seconds to minutes.
 - Keep the contract suite's `--test-threads` at about half the CPUs; under heavier load, Cloud Hypervisor guests also stalled occasionally on the same nested setup.
 - A failing test prints the end of the guest console. Each VM's run directory also holds the VMM's own log.
 - `testguest/smoke.sh <kernel> <initramfs>` boots the test guest once on each VMM without vmkit, to check a kernel and initramfs on their own.

@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # Installs the pinned Firecracker and Cloud Hypervisor releases for this machine's
 # arch into DIR (default ~/.local/bin), verifying each download's SHA-256.
-# These are the versions vmkit's MIN_VERSION constants and contract suite are tested with.
+# These are the versions the test suites run on; the MIN_VERSION constants can be older.
 set -euo pipefail
 dir=${1:-$HOME/.local/bin}
 arch=$(uname -m)
 fc_version=1.17.0
-ch_version=53.0
+ch_version=55.0
 case $arch in
   aarch64)
     fc_sha=e351ebe4f7a16b5873bbd51005d2e6767103cff4d5ebc829df2d3f95a93e2256
     ch_asset=cloud-hypervisor-static-aarch64
-    ch_sha=f192b510eea1c710cbc439d716bb0573c223fc463dbe3e6523788a2b7ef62850 ;;
+    ch_sha=446de7552dacc83bc86d1137e7ffa7c2d204cdda4850eac4f2d2666d63c0f697 ;;
   x86_64)
     fc_sha=06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558
     ch_asset=cloud-hypervisor-static
-    ch_sha=448af3d4e59b22c2987f7df94c213ad40fb53a10d437e42b5ee6c4fce7c29ecc ;;
+    ch_sha=ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59 ;;
   *) echo "unsupported arch $arch" >&2; exit 1 ;;
 esac
 work=$(mktemp -d)
