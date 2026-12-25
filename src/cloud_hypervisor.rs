@@ -67,6 +67,7 @@ impl CloudHypervisor {
         let api = sandbox::host(spec, "cloud-hypervisor.sock");
         let events = sandbox::host(spec, "events.json");
         std::fs::create_dir_all(spec.run_dir.join("sock"))?;
+        std::fs::create_dir_all(spec.snap_dir())?;
         // A previous VM's events (say, its reset) must not reach this VM's backstop.
         match std::fs::remove_file(&events) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -169,6 +170,7 @@ fn landlock_rules(spec: &VmSpec) -> Vec<Value> {
         rules.push(rule(&sandbox::disk(n), if d.read_only { "r" } else { "rw" }));
     }
     rules.push(rule(sandbox::SOCK, "rw"));
+    rules.push(rule(sandbox::SNAP, "rw"));
     if spec.has_nic() {
         rules.push(rule(sandbox::TUN, "rw"));
     }
@@ -480,6 +482,7 @@ mod tests {
             tap: None,
             console_log: "/run/vm/console.log".into(),
             run_dir: "/run/vm".into(),
+            scratch_dir: None,
         }
     }
 
@@ -498,6 +501,7 @@ mod tests {
             ("/vm/disk/0", "r"),
             ("/vm/disk/1", "rw"),
             ("/vm/sock", "rw"),
+            ("/vm/snap", "rw"),
         ]
         .iter()
         .map(|(p, a)| (p.to_string(), a.to_string()))

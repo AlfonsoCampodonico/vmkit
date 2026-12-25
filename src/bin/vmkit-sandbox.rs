@@ -50,7 +50,7 @@ mod linux {
         CapabilitySet, UnshareFlags, capabilities, clear_ambient_capability_set, configure_capability_in_ambient_set,
         set_capabilities, set_no_new_privs, set_thread_groups, set_thread_res_gid, set_thread_res_uid,
     };
-    use vmkit::net::{GATEWAY, GATEWAY6, GUEST_MAC, GUEST6, PREFIX, PREFIX6, TAP};
+    use vmkit::net::{GATEWAY, GATEWAY_MAC, GATEWAY6, GUEST_MAC, GUEST6, PREFIX, PREFIX6, TAP};
     use vmkit::sandbox::{Mount, NetKind, NetPlan, Network, Plan, Policy, Program, Root, SubidPlan};
 
     /// The capabilities `init` needs inside the user namespace: mounts and pivot_root,
@@ -428,6 +428,8 @@ mod linux {
             &["tuntap", "add", TAP, "mode", "tap", "user", &uid, "group", &gid],
             None,
         );
+        // The same in every sandbox: a restored guest keeps its neighbour entry for the gateway.
+        tool(ip, &["link", "set", TAP, "address", GATEWAY_MAC], None);
         tool(ip, &["addr", "add", &gateway, "dev", TAP], None);
         // Both apply to this namespace only. `route_localnet` lets a forwarded connection that
         // pasta spliced from host loopback leave through the tap after DNAT.

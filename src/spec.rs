@@ -47,6 +47,12 @@ pub struct VmSpec {
     /// A private (0700) directory for this VM's sandbox plan and logs; it must exist.
     /// The VMM itself sees only `<run_dir>/sock`, its sockets and own logs.
     pub run_dir: PathBuf,
+    /// Where the VM's large files go: the memory and state a snapshot writes, before they move
+    /// into the bundle, in `<scratch_dir>/vmm` (which the VMM sees and may write). A private
+    /// (0700) directory that must exist. `None` means `run_dir`, often a tmpfs, whose pages
+    /// count against the VM's own memory limit; give a directory on disk, best on the
+    /// bundles' filesystem, to a VM that will be snapshotted.
+    pub scratch_dir: Option<PathBuf>,
 }
 
 /// What [`VmSpec::hotplug_memory_mib`] is a multiple of.
@@ -147,8 +153,8 @@ pub struct RestoreSpec {
     /// Serves the bundle's files that are not in its directory but in its `lazy.json`
     /// (lazy restore, Linux). Every chunk is verified, whatever the source.
     pub chunks: Option<std::sync::Arc<dyn crate::lazy::ChunkSource>>,
-    /// Where the restored VM's large files go: copies of captured disks and the local backing
-    /// of lazily served files. `None` means `run_dir`, often a tmpfs; give a directory on disk
+    /// Where the restored VM's large files go: copies of captured disks, the local backing of
+    /// lazily served files, and what [`VmSpec::scratch_dir`] holds. `None` means `run_dir`, often a tmpfs; give a directory on disk
     /// for VMs with large memory or disks.
     pub scratch_dir: Option<PathBuf>,
 }
@@ -167,6 +173,11 @@ impl std::fmt::Debug for RestoreSpec {
 }
 
 impl VmSpec {
+    /// The host side of `/vm/snap`, the directory the VMM writes snapshots into.
+    pub(crate) fn snap_dir(&self) -> PathBuf {
+        self.scratch_dir.as_ref().unwrap_or(&self.run_dir).join("vmm")
+    }
+
     /// The virtio devices this VM needs: its disks, vsock, network and pluggable memory.
     pub fn devices_needed(&self) -> u32 {
         self.disks.len() as u32
@@ -276,6 +287,7 @@ mod tests {
             tap: None,
             console_log: "c".into(),
             run_dir: here(),
+            scratch_dir: None,
         }
     }
 

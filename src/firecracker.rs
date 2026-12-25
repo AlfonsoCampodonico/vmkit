@@ -78,6 +78,7 @@ impl Firecracker {
             sandbox::inside("firecracker.log"),
         ];
         std::fs::create_dir_all(spec.run_dir.join("sock"))?;
+        std::fs::create_dir_all(spec.snap_dir())?;
         process::clear_socket(&api)?;
         process::create_vmm_file(&log)?;
         let proc = sandbox::spawn_vmm(
@@ -361,6 +362,7 @@ mod tests {
             tap: None,
             console_log: "/run/vm/console.log".into(),
             run_dir: "/run/vm".into(),
+            scratch_dir: None,
         }
     }
 

@@ -119,7 +119,8 @@ run/firecracker/console.log:VMKIT-GUEST-UP action=up
 - **Guest exit.** The guest ends the VM with `capabilities().guest_exit`: `reboot` on Firecracker, `poweroff` on Cloud Hypervisor. A Cloud Hypervisor guest reset is stopped, not rebooted: a backstop thread watches the VMM's event stream and kills it on a reset (`EndReason::ResetStopped`), so a workload never runs twice. If the backstop cannot read the stream it kills the VMM (`EndReason::BackstopFailed`) and writes why to `<run_dir>/backstop.log`.
 - **Console.** Guest serial output is appended to `console_log`, which is opened by the caller's process before the VMM starts, so it can be a FIFO.
 - **vsock.** Guest-initiated connections to host port `P` arrive on the Unix socket `<vm.vsock_socket()>_P` on both backends.
-- **Run directory.** `run_dir` must exist and should be private (0700). It holds the sandbox plan, the VMM's logs and the PID file; the VMM itself only sees `<run_dir>/sock`, mounted at `/vm/sock`.
+- **Run directory.** `run_dir` must exist and should be private (0700). It holds the sandbox plan, the VMM's logs and the PID file; the VMM itself only sees `<run_dir>/sock`, mounted at `/vm/sock`, and the directory it writes snapshots into, `/vm/snap`.
+- **Scratch directory.** `scratch_dir` is where the VMM writes a snapshot's memory (`<scratch_dir>/vmm`). Without it that is the run directory; when that is a tmpfs, the pages count against the VM's memory limit, so give a directory on disk to a VM that will be snapshotted. On the bundle's filesystem the files are moved, not copied.
 - **Sandbox.** Every VMM runs through the `vmkit-sandbox` helper as the invoking user, in its own user, PID, mount, network, IPC and UTS namespaces. See [Isolation layers](#isolation-layers).
 - **Network.** `VmSpec::net` gives the guest `eth0` at `172.30.0.2/30`, gateway and DNS `172.30.0.1`, in the VM's own network namespace. Egress is policed by nftables and leaves through `pasta`. See [Network model](#network-model).
 
@@ -203,7 +204,7 @@ What each step does on each backend:
 | `kill` | SIGKILL to the VMM (by pidfd, after checking it is still the helper's child), else to the helper | same |
 | `set_egress` | `vmkit-sandbox nft` enters the VM's user and network namespaces (by pidfd, after the same check) and runs one `nft -f -` transaction that refills the `forward` chain | same |
 | guest ends the VM | `reboot` | `poweroff`; a reset is stopped by the backstop |
-| `snapshot` | pause, `PUT /snapshot/create` (Full) into `/vm/sock/snapshot`, then the files move into the bundle and writable disks are copied sparsely | `vm.pause`, `vm.snapshot` into `/vm/sock/snapshot`, then the same |
+| `snapshot` | pause, `PUT /snapshot/create` (Full) into `/vm/snap/snapshot`, then the files move into the bundle and writable disks are copied sparsely | `vm.pause`, `vm.snapshot` into `/vm/snap/snapshot`, then the same |
 | `restore` | a fresh sandboxed `firecracker` with the bundle files bound at `/vm/snapshot`, then `PUT /snapshot/load` (File backend, paused) | a fresh `cloud-hypervisor` with the bundle files and a **rewritten** `config.json` (allowlisted fields, vmkit's own paths and Landlock rules) bound at `/vm/snapshot`, then `vm.restore` (paused; `Copy`, or `OnDemand` for lazy memory) |
 
 Dropping a `Vm` kills its VMM if it is still running.
@@ -312,10 +313,10 @@ flowchart TB
 
 For a VMM specifically:
 
-- The root is a read-only 1 MiB tmpfs holding only `/dev/kvm`, `/dev/null`, `/dev/urandom`, `/dev/net/tun` (with a network), `/vmm` (the VMM binary), `/vm/kernel`, `/vm/initramfs`, `/vm/disk/<n>` and `/vm/sock/` (`<run_dir>/sock`). Its paths never depend on where files live on the host.
+- The root is a read-only 1 MiB tmpfs holding only `/dev/kvm`, `/dev/null`, `/dev/urandom`, `/dev/net/tun` (with a network), `/vmm` (the VMM binary), `/vm/kernel`, `/vm/initramfs`, `/vm/disk/<n>` `/vm/sock/` (`<run_dir>/sock`) and `/vm/snap/` (`<scratch_dir>/vmm`, or `<run_dir>/vmm`), where snapshots are written. Its paths never depend on where files live on the host.
 - Files are attached by descriptor, and a symlink as the final path component is refused; symlinks in the directories above it are followed. The library reads and creates the VMM's own files in `<run_dir>/sock` the same way (`O_NOFOLLOW`), so a VMM cannot point them elsewhere.
 - Limits: 1024 open files, 256 processes, no core dumps. The cgroup scope allows the guest memory plus 256 MiB, one CPU per vCPU plus one, and `64 + vcpus + 2 x devices` tasks.
-- vmkit does not add its own seccomp filter to VMMs. Firecracker applies its built-in filters; Cloud Hypervisor runs with `--seccomp true` and Landlock rules for the kernel, initramfs, disks (read-only or read-write as declared), `/vm/sock` and the tun device.
+- vmkit does not add its own seccomp filter to VMMs. Firecracker applies its built-in filters; Cloud Hypervisor runs with `--seccomp true` and Landlock rules for the kernel, initramfs, disks (read-only or read-write as declared), `/vm/sock`, `/vm/snap` and the tun device.
 - The helper refuses to run as root. On hosts where AppArmor restricts unprivileged user namespaces (Ubuntu 23.10 and later), `scripts/install-apparmor.sh` installs a profile that lets the helper at one path create its own.
 
 The helper's stages and how they hand over are described in [docs/sandbox-helper.md](docs/sandbox-helper.md).
@@ -381,6 +382,7 @@ All public items are re-exported from the crate root unless a module is named.
 | `sandbox-root/` | Mount point of the sandbox root while it is built. |
 | `vmm.pid` | Host PID of the VMM. |
 | `sock/` | Seen by the VMM as `/vm/sock`: API socket, `vsock.sock`, `firecracker.log` or `events.json`. |
+| `vmm/` | Seen by the VMM as `/vm/snap`: a snapshot being written. In `scratch_dir` when there is one. |
 | `firecracker.stderr`, `cloud-hypervisor.log` | VMM and helper stderr. |
 | `backstop.log` | Only if the Cloud Hypervisor reset backstop failed. |
 
