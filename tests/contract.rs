@@ -186,6 +186,51 @@ fn guest_vsock_connections_reach_the_host_socket(backend: Backend) {
     assert!(c.console().contains("VMKIT-VSOCK-REPLY HOST-ACK"), "{}", c.console());
 }
 
+/// The guest reads and writes the new files through disks it had from boot, and a read-only one
+/// stays read-only. A backend that cannot swap says so before anything starts.
+fn a_running_vms_disks_can_be_swapped(backend: Backend) {
+    let Some(c) = Case::new(backend) else { return };
+    let mut spec = c.spec("watch");
+    let file = |name: &str, sectors: u64, text: &str| {
+        let path = c.dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        let f = std::fs::File::options().write(true).open(&path).unwrap();
+        f.set_len(sectors * 512).unwrap();
+        path
+    };
+    for (i, read_only) in [true, false, true].into_iter().enumerate() {
+        spec.disks.push(Disk {
+            path: file(&format!("boot{i}"), 1 << 20, "BOOT\n"),
+            read_only,
+        });
+    }
+    let swap = c.dir.path().join("swap");
+    std::fs::create_dir(&swap).unwrap();
+    spec.swap_dir = Some(swap);
+    if !c.vmm.capabilities().supports_drive_remap {
+        let err = c.vmm.create(&spec).err().expect("no swapping");
+        assert!(matches!(err, Error::Unsupported(_)), "{err}");
+        return;
+    }
+    let mut vm = c.vmm.create(&spec).unwrap();
+    vm.start().unwrap();
+    c.await_console("VMKIT-WATCH vdc 1048576 BOOT", 2);
+    let (ro, rw) = (file("ro", 16, "NEW-RO\n"), file("rw", 24, "VMKIT-ASK\n"));
+    vm.swap_disk(0, &ro).unwrap();
+    vm.swap_disk(1, &rw).unwrap();
+    c.await_console("VMKIT-WATCH vda 16 NEW-RO", 1);
+    c.await_console("VMKIT-WATCH vdb 24 VMKIT-ANSWER", 1);
+    assert!(std::fs::read(&rw).unwrap().starts_with(b"VMKIT-ANSWER\n"));
+    // The same answer to a read-only disk changes nothing.
+    let asks = file("asks", 32, "VMKIT-ASK\n");
+    vm.swap_disk(2, &asks).unwrap();
+    c.await_console("VMKIT-WATCH vdc 32 VMKIT-ASK", 3);
+    assert!(std::fs::read(&asks).unwrap().starts_with(b"VMKIT-ASK\n"));
+    assert!(matches!(vm.swap_disk(3, &ro), Err(Error::InvalidSpec(_))));
+    let err = vm.snapshot(&c.dir.path().join("snap")).unwrap_err();
+    assert!(matches!(err, Error::Unsupported(_)), "{err}");
+}
+
 fn a_symlinked_disk_is_refused(backend: Backend) {
     let Some(c) = Case::new(backend) else { return };
     let mut spec = c.spec("disks");
@@ -429,6 +474,7 @@ contract!(
         a_guest_can_write_sector_0_of_a_writable_disk,
         device_budget_is_enforced_before_any_vmm_starts,
         guest_vsock_connections_reach_the_host_socket,
+        a_running_vms_disks_can_be_swapped,
         a_symlinked_disk_is_refused,
         a_run_dir_with_a_comma_boots,
     ],

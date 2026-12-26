@@ -480,6 +480,7 @@ mod tests {
             vsock: None,
             net: None,
             tap: None,
+            swap_dir: None,
             console_log: "/run/vm/console.log".into(),
             run_dir: "/run/vm".into(),
             scratch_dir: None,

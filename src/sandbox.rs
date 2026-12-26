@@ -423,12 +423,37 @@ pub(crate) const SOCK: &str = "/vm/sock";
 pub(crate) const SNAP: &str = "/vm/snap";
 /// A restored VM's snapshot files, inside the sandbox.
 pub(crate) const SNAPSHOT: &str = "/vm/snapshot";
+/// [`VmSpec::swap_dir`], inside the sandbox.
+const SWAP: &str = "/vm/swap";
 /// The tap's device, inside the sandbox.
 pub(crate) const TUN: &str = "/dev/net/tun";
 
 /// Disk `n` (0-based) inside the sandbox.
 pub(crate) fn disk(n: usize) -> String {
     format!("/vm/disk/{n}")
+}
+
+/// The file that takes the place of disk `n`, relative to [`VmSpec::swap_dir`] and to [`SWAP`].
+/// Read-only disks have a directory of their own, which the VMM sees read-only.
+fn swap_name(n: usize, read_only: bool) -> String {
+    format!("{}/{n}", if read_only { "ro" } else { "rw" })
+}
+
+/// Links `path` into `swap_dir` in the place of disk `n` and returns its name inside the sandbox.
+pub(crate) fn link_swap(swap_dir: &Path, n: usize, read_only: bool, path: &Path) -> Result<String> {
+    let refused = |why: String| Error::InvalidSpec(format!("swapping in {}: {why}", path.display()));
+    // A hard link to a symlink is a symlink, which would mean something else inside.
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(refused("not a regular file".into()));
+    }
+    let name = swap_name(n, read_only);
+    let link = swap_dir.join(&name);
+    match std::fs::remove_file(&link) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    std::fs::hard_link(path, &link).map_err(|e| refused(format!("linking it into {}: {e}", swap_dir.display())))?;
+    Ok(format!("{SWAP}/{name}"))
 }
 
 /// `name` in the VMM's directory, inside the sandbox.
@@ -498,6 +523,11 @@ fn binds(spec: &VmSpec) -> Vec<Mount> {
     }
     for (n, d) in spec.disks.iter().enumerate() {
         binds.push(bind(&d.path, &disk(n), !d.read_only));
+    }
+    if let Some(dir) = &spec.swap_dir {
+        for (name, writable) in [("ro", false), ("rw", true)] {
+            binds.push(bind(&dir.join(name), &format!("{SWAP}/{name}"), writable));
+        }
     }
     binds.push(bind(&spec.run_dir.join("sock"), SOCK, true));
     binds.push(bind(&spec.snap_dir(), SNAP, true));
@@ -830,6 +860,7 @@ mod tests {
             vsock: None,
             net: None,
             tap: None,
+            swap_dir: None,
             console_log: "/run/vm/console.log".into(),
             run_dir: "/run/vm".into(),
             scratch_dir: None,
@@ -1087,6 +1118,41 @@ mod tests {
         let t = targets(&vmm_spec(&s, Path::new("/bin/vmm"), &[], &[]).mounts);
         assert!(t.contains(&("/big/vmm".into(), "/vm/snap".into(), true)));
         assert!(t.contains(&("/run/vm/sock".into(), "/vm/sock".into(), true)));
+    }
+
+    #[test]
+    fn a_swap_dir_is_bound_with_its_read_only_half_read_only() {
+        let mut s = spec();
+        s.swap_dir = Some("/d/swap".into());
+        let binds = targets(&binds(&s));
+        for (name, writable) in [("ro", false), ("rw", true)] {
+            assert!(
+                binds.contains(&(format!("/d/swap/{name}"), format!("/vm/swap/{name}"), writable)),
+                "{binds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_swapped_file_is_a_link_to_the_same_file_and_never_a_symlink() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let swap = dir.path().join("swap");
+        std::fs::create_dir_all(swap.join("ro")).unwrap();
+        let (a, b, link) = (dir.path().join("a"), dir.path().join("b"), dir.path().join("link"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        for file in [&a, &b] {
+            assert_eq!(link_swap(&swap, 3, true, file).unwrap(), "/vm/swap/ro/3");
+            let inode = |p: &Path| std::fs::metadata(p).unwrap().ino();
+            assert_eq!(inode(&swap.join("ro/3")), inode(file));
+        }
+        assert!(matches!(link_swap(&swap, 3, true, &link), Err(Error::InvalidSpec(_))));
+        assert!(matches!(
+            link_swap(&swap, 3, true, dir.path()),
+            Err(Error::InvalidSpec(_))
+        ));
     }
 
     #[test]

@@ -78,6 +78,10 @@ impl Firecracker {
             sandbox::inside("firecracker.log"),
         ];
         std::fs::create_dir_all(spec.run_dir.join("sock"))?;
+        if let Some(dir) = &spec.swap_dir {
+            std::fs::create_dir_all(dir.join("ro"))?;
+            std::fs::create_dir_all(dir.join("rw"))?;
+        }
         std::fs::create_dir_all(spec.snap_dir())?;
         process::clear_socket(&api)?;
         process::create_vmm_file(&log)?;
@@ -96,6 +100,7 @@ impl Firecracker {
             vsock: None,
             caps: self.capabilities(),
             shape,
+            swap_dir: spec.swap_dir.clone(),
             pluggable_mib: spec.hotplug_memory_mib,
         };
         vm.proc.wait_for_socket(&vm.api)?;
@@ -182,6 +187,7 @@ struct FirecrackerVm {
     vsock: Option<PathBuf>,
     caps: Capabilities,
     shape: Shape,
+    swap_dir: Option<PathBuf>,
     /// [`VmSpec::hotplug_memory_mib`].
     pluggable_mib: u32,
 }
@@ -315,6 +321,24 @@ impl Vm for FirecrackerVm {
         self.vsock.as_deref()
     }
 
+    fn swap_disk(&mut self, disk: usize, path: &Path) -> Result<()> {
+        let Some(dir) = &self.swap_dir else {
+            return Err(Error::Unsupported("swapping a disk of a VM without a swap_dir"));
+        };
+        let Some(d) = self.shape.disks.get_mut(disk) else {
+            return Err(Error::InvalidSpec(format!("the VM has no disk {disk}")));
+        };
+        let inside = sandbox::link_swap(dir, disk, d.read_only, path)?;
+        d.path = path.to_path_buf();
+        self.shape.swapped = true;
+        let id = format!("disk{disk}");
+        self.call(
+            "PATCH",
+            &format!("/drives/{id}"),
+            json!({"drive_id": id, "path_on_host": inside}),
+        )
+    }
+
     fn plug_memory(&mut self, mib: u32) -> Result<()> {
         check_plug(mib, self.pluggable_mib)?;
         self.call("PATCH", "/hotplug/memory", json!({"requested_size_mib": mib}))
@@ -360,6 +384,7 @@ mod tests {
             vsock: None,
             net: None,
             tap: None,
+            swap_dir: None,
             console_log: "/run/vm/console.log".into(),
             run_dir: "/run/vm".into(),
             scratch_dir: None,

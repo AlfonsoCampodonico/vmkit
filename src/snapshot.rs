@@ -50,6 +50,8 @@ pub(crate) struct Shape {
     /// The VM's NIC is on its caller's tap ([`crate::TapAttach`]), which a bundle cannot
     /// record: such a VM is never snapshotted.
     pub attached: bool,
+    /// A disk was swapped: the VMM records a path only this VM's sandbox has.
+    pub swapped: bool,
     /// The VM has pluggable memory, which a bundle does not record: never snapshotted either.
     pub pluggable: bool,
     /// The host files behind the VM's disks, in order.
@@ -70,6 +72,7 @@ impl Shape {
             vsock: spec.vsock,
             net: spec.net.is_some(),
             attached: spec.tap.is_some(),
+            swapped: false,
             pluggable: spec.hotplug_memory_mib > 0,
             disks: spec.disks.clone(),
             snap_dir: spec.snap_dir(),
@@ -120,6 +123,9 @@ impl Shape {
     pub fn check_snapshot(&self) -> Result<()> {
         if self.attached {
             return Err(Error::Unsupported("a snapshot of a VM on an attached tap"));
+        }
+        if self.swapped {
+            return Err(Error::Unsupported("a snapshot of a VM with a swapped disk"));
         }
         if self.pluggable {
             return Err(Error::Unsupported("a snapshot of a VM with pluggable memory"));
@@ -355,6 +361,7 @@ impl Restore {
             net: rs.net.clone(),
             // A bundle never holds a VM on an attached tap (Shape::check_snapshot).
             tap: None,
+            swap_dir: None,
             console_log: rs.console_log.clone(),
             run_dir: rs.run_dir.clone(),
             scratch_dir: rs.scratch_dir.clone(),
@@ -610,6 +617,7 @@ mod tests {
             vsock: None,
             net: false,
             attached: false,
+            swapped: false,
             pluggable: false,
             disks: Vec::new(),
             snap_dir: run.join("vmm"),
@@ -623,6 +631,7 @@ mod tests {
         assert!(shape(run.path()).check_snapshot().is_ok());
         let attached = Shape {
             attached: true,
+            swapped: false,
             ..shape(run.path())
         };
         assert!(matches!(attached.check_snapshot(), Err(Error::Unsupported(_))));
