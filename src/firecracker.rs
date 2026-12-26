@@ -12,8 +12,8 @@ use crate::net::{self, EgressGate};
 use crate::process::{self, Proc};
 use crate::sandbox::{self, Mount};
 use crate::snapshot::{self, Restore, Shape};
-use crate::spec::{Capabilities, GuestExit, RestoreSpec, SnapshotBundle, VmEnd, VmSpec};
-use crate::vmm::{Vm, Vmm};
+use crate::spec::{Capabilities, GuestExit, HOTPLUG_ALIGN_MIB, RestoreSpec, SnapshotBundle, VmEnd, VmSpec};
+use crate::vmm::{Vm, Vmm, check_plug};
 
 pub const MIN_VERSION: Version = (1, 17, 0);
 const NAME: &str = "firecracker";
@@ -101,6 +101,7 @@ impl Firecracker {
             caps: self.capabilities(),
             shape,
             swap_dir: spec.swap_dir.clone(),
+            pluggable_mib: spec.hotplug_memory_mib,
         };
         vm.proc.wait_for_socket(&vm.api)?;
         Ok(vm)
@@ -144,6 +145,7 @@ impl Vmm for Firecracker {
             supports_drive_remap: true,
             // The memory file is mapped MAP_PRIVATE: pages come in as the guest touches them.
             lazy_memory: true,
+            supports_memory_hotplug: true,
             guest_exit: GuestExit::Reboot,
             console: "ttyS0",
         }
@@ -186,6 +188,8 @@ struct FirecrackerVm {
     caps: Capabilities,
     shape: Shape,
     swap_dir: Option<PathBuf>,
+    /// [`VmSpec::hotplug_memory_mib`].
+    pluggable_mib: u32,
 }
 
 impl FirecrackerVm {
@@ -220,6 +224,9 @@ impl FirecrackerVm {
             "/machine-config",
             json!({"vcpu_count": spec.vcpus, "mem_size_mib": spec.memory_mib}),
         )?;
+        if spec.hotplug_memory_mib > 0 {
+            self.call("PUT", "/hotplug/memory", hotplug_body(spec.hotplug_memory_mib))?;
+        }
         let mut boot = json!({
             "kernel_image_path": sandbox::KERNEL,
             "boot_args": spec.cmdline.iter().chain(backend_args).cloned().collect::<Vec<_>>().join(" "),
@@ -249,6 +256,17 @@ impl FirecrackerVm {
         }
         Ok(())
     }
+}
+
+/// The body of `PUT /hotplug/memory`: 2 MiB blocks, in slots the host maps as they fill.
+fn hotplug_body(mib: u32) -> Value {
+    json!({"total_size_mib": mib, "block_size_mib": 2, "slot_size_mib": HOTPLUG_ALIGN_MIB})
+}
+
+/// The `plugged_size_mib` of `GET /hotplug/memory`.
+fn plugged(body: &str) -> Option<u32> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    u32::try_from(v["plugged_size_mib"].as_u64()?).ok()
 }
 
 /// The `eth0` body: vmkit's own tap in the VM's namespace, or the caller's attached one.
@@ -321,6 +339,23 @@ impl Vm for FirecrackerVm {
         )
     }
 
+    fn plug_memory(&mut self, mib: u32) -> Result<()> {
+        check_plug(mib, self.pluggable_mib)?;
+        self.call("PATCH", "/hotplug/memory", json!({"requested_size_mib": mib}))
+    }
+
+    fn plugged_memory(&mut self) -> Result<u32> {
+        check_plug(0, self.pluggable_mib)?;
+        let r = self.proc.request(&self.api, "GET", "/hotplug/memory", None)?;
+        plugged(&r.body).ok_or_else(|| Error::Api {
+            backend: NAME,
+            method: "GET",
+            path: "/hotplug/memory".into(),
+            status: r.status,
+            body: r.body,
+        })
+    }
+
     fn set_egress(&mut self, gate: EgressGate) -> Result<()> {
         self.proc.set_egress(gate)
     }
@@ -345,6 +380,7 @@ mod tests {
             disks: Vec::new(),
             vcpus: 1,
             memory_mib: 128,
+            hotplug_memory_mib: 0,
             vsock: None,
             net: None,
             tap: None,
@@ -353,6 +389,13 @@ mod tests {
             run_dir: "/run/vm".into(),
             scratch_dir: None,
         }
+    }
+
+    #[test]
+    fn the_plugged_size_is_read_from_the_status() {
+        let status = r#"{"total_size_mib":1024,"slot_size_mib":128,"block_size_mib":2,"plugged_size_mib":256,"requested_size_mib":512}"#;
+        assert_eq!(plugged(status), Some(256));
+        assert_eq!(plugged(r#"{"fault_message":"no such device"}"#), None);
     }
 
     #[test]

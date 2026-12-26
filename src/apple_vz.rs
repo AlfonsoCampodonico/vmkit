@@ -90,6 +90,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     supports_balloon: false,
     supports_drive_remap: false,
     lazy_memory: false,
+    supports_memory_hotplug: false,
     // Power-off is what VZ honours; with `vmkit.reset=poweroff` a reset ends the VM too.
     guest_exit: GuestExit::Poweroff,
     console: "hvc0",
@@ -304,6 +305,7 @@ mod tests {
             ],
             vcpus: 2,
             memory_mib: 512,
+            hotplug_memory_mib: 0,
             vsock: None,
             net: None,
             tap: None,
