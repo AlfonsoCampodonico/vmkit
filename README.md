@@ -85,6 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             disks: vec![],
             vcpus: 1,
             memory_mib: 256,
+            hotplug_memory_mib: 0,
             vsock: None,
             net: None,
             console_log: dir.join("console.log"),
@@ -113,6 +114,7 @@ run/firecracker/console.log:VMKIT-GUEST-UP action=up
 
 - **Backend and capabilities.** `Backend::Firecracker` and `Backend::CloudHypervisor` each find and version-check their binary (`Backend::discover`). Callers decide from `Vmm::capabilities()` (device budget, how the guest must exit, console device), never from the backend's name.
 - **VmSpec.** Kernel, optional initramfs, kernel arguments, disks (attached in order as `vda`, `vdb`, ...), vCPUs, memory, optional vsock, optional network, a console log and a run directory. `VmSpec::check` refuses a spec before anything starts: too many devices, no vCPU or less than 64 MiB, kernel arguments that are not single words, non-UTF-8 paths, a missing run directory, or invalid port forwards.
+- **Pluggable memory.** `VmSpec::hotplug_memory_mib` (a multiple of 128) reserves a `virtio-mem` region on top of `memory_mib`; `Vm::plug_memory` asks the guest for some of it while the VM runs, and later for more or less. Host memory is used only for what is plugged in. The guest must bring new memory online: pass `memhp_default_state=online_movable`, or `online`, on the kernel command line. The request returns before the guest has acted on it, and unplugging can stop short of the target when the guest cannot free enough. A VM with pluggable memory cannot be snapshotted.
 - **Kernel arguments.** The guest's command line is the caller's `cmdline` plus what the driver appends: `console=<capabilities().console>`, and on x86_64 Firecracker `reboot=k i8042.noaux i8042.nomux i8042.dumbkbd`. Nothing else contributes.
 - **Guest exit.** The guest ends the VM with `capabilities().guest_exit`: `reboot` on Firecracker, `poweroff` on Cloud Hypervisor. A Cloud Hypervisor guest reset is stopped, not rebooted: a backstop thread watches the VMM's event stream and kills it on a reset (`EndReason::ResetStopped`), so a workload never runs twice. If the backstop cannot read the stream it kills the VMM (`EndReason::BackstopFailed`) and writes why to `<run_dir>/backstop.log`.
 - **Console.** Guest serial output is appended to `console_log`, which is opened by the caller's process before the VMM starts, so it can be a FIFO.
@@ -337,6 +339,7 @@ All public items are re-exported from the crate root unless a module is named.
 | `Vm::wait() -> Result<VmEnd>`, `wait_timeout(Duration) -> Result<Option<VmEnd>>` | Block until the VMM exits. |
 | `Vm::snapshot(&Path) -> Result<SnapshotBundle>` | Pauses the VM and writes a bundle into an empty or missing directory; the VM stays paused. `SnapshotBundle::info()` reads its `BundleInfo`. |
 | `vmkit::lazy::{ChunkSource, LazyIndex, DirCache, split}` | Lazy restore: the chunk source trait (every chunk is verified by vmkit), the `lazy.json` index, a directory chunk cache, and a chunker. |
+| `Vm::plug_memory(mib)`, `plugged_memory() -> Result<u32>` | Grows or shrinks a running VM made with `VmSpec::hotplug_memory_mib`, and tells how much is plugged in. |
 | `Vm::vsock_socket() -> Option<&Path>` | Host side of the vsock device. |
 | `VmEnd { reason, code, signal }`, `EndReason::{Exited, Killed, ResetStopped, BackstopFailed}` | How the VM ended. |
 | `vmkit::cgroups_available()` | Whether sandboxes go into a systemd scope with limits; callers warn when false. |
@@ -348,14 +351,15 @@ All public items are re-exported from the crate root unless a module is named.
 |---|---|---|---|
 | `max_virtio_devices` | 17 on x86_64, 92 on aarch64 | 31 | 27 |
 | `implicit_devices` | 0 | 1 (RNG) | 2 (console, RNG) |
-| `available_devices()` (disks + vsock + NIC) | 17 / 92 | 30 | 25 |
+| `available_devices()` (disks + vsock + NIC + pluggable memory) | 17 / 92 | 30 | 25 |
 | `guest_exit` | `Reboot` | `Poweroff` | `Poweroff` |
 | `console` | `ttyS0` | `ttyAMA0` on aarch64, `ttyS0` on x86_64 | `hvc0` |
 | `supports_snapshot` | true | true | false |
 | `supports_diff_snapshot`, `supports_balloon`, `supports_drive_remap` | true, true, true | false, true, false | false, false, false |
+| `supports_memory_hotplug` | true | true | false |
 | `lazy_memory` | true | true when the caller may use `/dev/userfaultfd` or `vm.unprivileged_userfaultfd` is 1 | false |
 
-The `supports_*` fields describe the backends; vmkit does not implement those features yet.
+`supports_diff_snapshot`, `supports_balloon` and `supports_drive_remap` describe the backends; vmkit does not implement those features yet.
 
 ### Errors
 

@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # vmkit contract-suite guest. Kernel arguments:
-#   vmkit.test=<action>  up | reboot | panic | exit | idle | vsock | disks | sector0 | net | count
+#   vmkit.test=<action>  up | reboot | panic | exit | idle | vsock | disks | sector0 | net | count | memory
 #   vmkit.exit=<method>  poweroff | reboot  (how "up", "vsock", "disks" and "net" end)
 #   vmkit.ip=<addr/len> vmkit.gw=<addr>  configure eth0 (with vmkit.test=net)
 #   vmkit.ip6=<addr/len> vmkit.gw6=<addr>  and its IPv6 side
@@ -137,6 +137,15 @@ case $action in
       echo "VMKIT-COUNT $i $d"
       if [ -n "$vport" ]; then /bin/vsock-hello "$vport" 2>/dev/null; fi
       /bin/busybox sleep 0.2
+    done ;;
+  memory)
+    # The guest's memory, twice a second: the kernel brings plugged blocks online by itself
+    # (memhp_default_state=online).
+    while :; do
+      while read -r key kib _; do
+        if [ "$key" = MemTotal: ]; then echo "VMKIT-MEMORY $kib"; fi
+      done < /proc/meminfo
+      /bin/busybox sleep 0.5
     done ;;
   disks)
     for d in /sys/block/vd*; do echo "VMKIT-DISK $(/bin/busybox basename "$d") $(/bin/busybox cat "$d/size")"; done

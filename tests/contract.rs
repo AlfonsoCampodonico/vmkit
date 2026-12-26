@@ -316,6 +316,61 @@ fn rustix_free_uid() -> String {
 
 /// The Apple VZ backend's own: what a Linux backend does with a NIC, egress and snapshots
 /// has no VZ counterpart, and says so.
+/// The guest's last reported `MemTotal`, in MiB.
+#[cfg(target_os = "linux")]
+fn guest_memory_mib(c: &Case) -> u64 {
+    c.console()
+        .lines()
+        .rev()
+        .skip(1) // It may be half written.
+        .find_map(|l| l.trim().strip_prefix("VMKIT-MEMORY ")?.parse::<u64>().ok())
+        .unwrap_or(0)
+        / 1024
+}
+
+#[cfg(target_os = "linux")]
+fn await_memory(c: &Case, vm: &mut dyn vmkit::Vm, plugged: u32, holds: impl Fn(u64) -> bool) {
+    let deadline = Instant::now() + END;
+    loop {
+        let (seen, reported) = (guest_memory_mib(c), vm.plugged_memory().unwrap());
+        if holds(seen) && reported == plugged {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the guest has {seen} MiB and the VMM reports {reported} MiB plugged, not {plugged}; console:
+{}",
+            c.tail()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn memory_is_plugged_and_unplugged_while_the_guest_runs(backend: Backend) {
+    let Some(c) = Case::new(backend) else { return };
+    let mut spec = c.spec("memory");
+    spec.hotplug_memory_mib = 1024;
+    spec.cmdline.push("memhp_default_state=online_movable".into());
+    let mut vm = c.vmm.create(&spec).unwrap();
+    vm.start().unwrap();
+    c.await_console("VMKIT-MEMORY", 2);
+    let boot = guest_memory_mib(&c);
+    assert!((100..=256).contains(&boot), "{boot} MiB at boot");
+    assert_eq!(vm.plugged_memory().unwrap(), 0);
+    vm.plug_memory(512).unwrap();
+    await_memory(&c, vm.as_mut(), 512, |m| m >= boot + 500);
+    vm.plug_memory(128).unwrap();
+    await_memory(&c, vm.as_mut(), 128, |m| m <= boot + 140);
+    vm.plug_memory(0).unwrap();
+    await_memory(&c, vm.as_mut(), 0, |m| m <= boot + 12);
+    let err = vm.plug_memory(2048).unwrap_err();
+    assert!(matches!(err, Error::InvalidSpec(_)), "{err}");
+    let err = vm.snapshot(&c.dir.path().join("snap")).unwrap_err();
+    assert!(matches!(err, Error::Unsupported(_)), "{err}");
+    vm.kill().unwrap();
+}
+
 #[cfg(target_os = "macos")]
 fn no_network_and_no_snapshots(backend: Backend) {
     let Some(c) = Case::new(backend) else { return };
@@ -361,7 +416,10 @@ macro_rules! contract {
 }
 
 contract!(
-    linux: [the_vmm_sees_only_its_own_files_and_holds_no_privileges],
+    linux: [
+        the_vmm_sees_only_its_own_files_and_holds_no_privileges,
+        memory_is_plugged_and_unplugged_while_the_guest_runs,
+    ],
     all: [
         boots_and_ends_with_the_exit_method,
         a_guest_reset_ends_the_vm_once,

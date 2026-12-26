@@ -34,7 +34,8 @@ pub use firecracker::Firecracker;
 pub use net::{EgressGate, NetSpec, TapAttach};
 pub use sandbox::cgroups_available;
 pub use spec::{
-    Capabilities, Disk, EndReason, GuestExit, RestoreDisk, RestoreSpec, SnapshotBundle, VmEnd, VmSpec, VsockSpec,
+    Capabilities, Disk, EndReason, GuestExit, HOTPLUG_ALIGN_MIB, RestoreDisk, RestoreSpec, SnapshotBundle, VmEnd,
+    VmSpec, VsockSpec,
 };
 pub use vmm::{Vm, Vmm};
 

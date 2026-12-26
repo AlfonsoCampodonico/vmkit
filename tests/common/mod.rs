@@ -69,6 +69,7 @@ impl Case {
             disks: Vec::new(),
             vcpus: 1,
             memory_mib: 256,
+            hotplug_memory_mib: 0,
             vsock: None,
             net: None,
             tap: None,

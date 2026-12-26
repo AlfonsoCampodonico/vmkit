@@ -50,6 +50,8 @@ pub(crate) struct Shape {
     /// The VM's NIC is on its caller's tap ([`crate::TapAttach`]), which a bundle cannot
     /// record: such a VM is never snapshotted.
     pub attached: bool,
+    /// The VM has pluggable memory, which a bundle does not record: never snapshotted either.
+    pub pluggable: bool,
     /// The host files behind the VM's disks, in order.
     pub disks: Vec<Disk>,
     /// The host side of `/vm/snap` ([`VmSpec::snap_dir`]).
@@ -68,6 +70,7 @@ impl Shape {
             vsock: spec.vsock,
             net: spec.net.is_some(),
             attached: spec.tap.is_some(),
+            pluggable: spec.hotplug_memory_mib > 0,
             disks: spec.disks.clone(),
             snap_dir: spec.snap_dir(),
         }
@@ -117,6 +120,9 @@ impl Shape {
     pub fn check_snapshot(&self) -> Result<()> {
         if self.attached {
             return Err(Error::Unsupported("a snapshot of a VM on an attached tap"));
+        }
+        if self.pluggable {
+            return Err(Error::Unsupported("a snapshot of a VM with pluggable memory"));
         }
         Ok(())
     }
@@ -343,6 +349,8 @@ impl Restore {
             disks,
             vcpus: info.vcpus,
             memory_mib: info.memory_mib,
+            // Nor one with pluggable memory.
+            hotplug_memory_mib: 0,
             vsock: info.vsock_spec(),
             net: rs.net.clone(),
             // A bundle never holds a VM on an attached tap (Shape::check_snapshot).
@@ -602,6 +610,7 @@ mod tests {
             vsock: None,
             net: false,
             attached: false,
+            pluggable: false,
             disks: Vec::new(),
             snap_dir: run.join("vmm"),
             lazy: Vec::new(),
@@ -609,7 +618,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vm_on_an_attached_tap_is_never_snapshotted() {
+    fn a_vm_on_an_attached_tap_or_with_pluggable_memory_is_never_snapshotted() {
         let run = tempfile::tempdir().unwrap();
         assert!(shape(run.path()).check_snapshot().is_ok());
         let attached = Shape {
@@ -617,6 +626,11 @@ mod tests {
             ..shape(run.path())
         };
         assert!(matches!(attached.check_snapshot(), Err(Error::Unsupported(_))));
+        let pluggable = Shape {
+            pluggable: true,
+            ..shape(run.path())
+        };
+        assert!(matches!(pluggable.check_snapshot(), Err(Error::Unsupported(_))));
     }
 
     #[test]
