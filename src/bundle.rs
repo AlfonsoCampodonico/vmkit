@@ -285,8 +285,10 @@ pub(crate) fn take_file(src: &Path, dest: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Copies `src` to a new file `dst`, keeping holes: only the data extents are copied.
-pub(crate) fn copy_sparse(src: &File, dst: &Path) -> Result<()> {
+/// Copies `src` to a new file `dst`, sharing its blocks where the filesystem can (a reflink,
+/// on XFS and btrfs), else keeping holes: only the data extents are copied. Returns `dst`,
+/// not yet synced.
+pub(crate) fn copy_sparse(src: &File, dst: &Path) -> Result<File> {
     let len = src.metadata()?.len();
     // A copy left by an earlier, failed restore into the same directory.
     match std::fs::remove_file(dst) {
@@ -298,6 +300,10 @@ pub(crate) fn copy_sparse(src: &File, dst: &Path) -> Result<()> {
         .create_new(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(dst)?;
+    #[cfg(target_os = "linux")]
+    if rustix::fs::ioctl_ficlone(&out, src).is_ok() {
+        return Ok(out);
+    }
     let mut src = src.try_clone()?;
     let mut pos = 0u64;
     let mut buf = vec![0u8; 1 << 20];
@@ -318,8 +324,7 @@ pub(crate) fn copy_sparse(src: &File, dst: &Path) -> Result<()> {
         pos = hole;
     }
     out.set_len(len)?;
-    out.sync_all()?;
-    Ok(())
+    Ok(out)
 }
 
 /// The next data offset at or after `pos`, or `None` when only a hole remains.

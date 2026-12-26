@@ -306,6 +306,8 @@ fn the_vmm_sees_only_its_own_files_and_holds_no_privileges(backend: Backend) {
         "/vm/disk/0",
         "/vm/initramfs",
         "/vm/kernel",
+        // The directory it writes snapshots into.
+        "/vm/snap",
         "/vm/sock",
         "/vmm",
     ];

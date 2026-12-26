@@ -82,6 +82,7 @@ impl Firecracker {
             std::fs::create_dir_all(dir.join("ro"))?;
             std::fs::create_dir_all(dir.join("rw"))?;
         }
+        std::fs::create_dir_all(spec.snap_dir())?;
         process::clear_socket(&api)?;
         process::create_vmm_file(&log)?;
         let proc = sandbox::spawn_vmm(
@@ -350,6 +351,7 @@ mod tests {
             swap_dir: None,
             console_log: "/run/vm/console.log".into(),
             run_dir: "/run/vm".into(),
+            scratch_dir: None,
         }
     }
 

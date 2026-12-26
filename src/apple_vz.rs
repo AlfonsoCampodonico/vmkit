@@ -310,6 +310,7 @@ mod tests {
             swap_dir: None,
             console_log: run_dir.join("console.log"),
             run_dir: run_dir.to_path_buf(),
+            scratch_dir: None,
         }
     }
 
